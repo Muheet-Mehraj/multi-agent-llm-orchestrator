@@ -4,6 +4,12 @@ A FastAPI application with four specialist agents, a durable PostgreSQL job queu
 
 [Verified CI run](https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator/actions/runs/49254844854) · [Kubernetes runbook](docs/kubernetes.md) · [Recovery tests](tests/test_queue_recovery.py) · [Scaling measurements](docs/worker-scale.csv)
 
+## Problem found
+
+The original worker removed each job from Redis before finishing it, so a crash lost the job, and nothing in the API enqueued to that queue. I wrote failing tests first, then replaced it with a PostgreSQL-backed queue with leases, heartbeats, idempotency keys and fenced completion, and proved recovery by killing a real worker pod in CI.
+
+See the starting point at [before-durable-queue](https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator/tree/before-durable-queue), immediately before the recovery tests were added.
+
 ## Verified results
 
 | Check | Observed result |
