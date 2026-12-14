@@ -30,3 +30,7 @@ assert "lease_until" in trigger["metadata"]["query"]
 for name in ["redis", "postgres"]:
     assert get("PersistentVolumeClaim", name)
 assert get("NetworkPolicy", "default-deny")["podSelector"] == {}
+assert trigger["metadata"]["host"] == "postgres.orch.svc.cluster.local"
+assert (
+    get("ServiceMonitor", "orchestrator")["selector"]["matchLabels"]["role"] == "worker"
+)

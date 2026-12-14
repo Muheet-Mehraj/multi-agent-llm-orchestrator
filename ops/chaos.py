@@ -15,6 +15,27 @@ key = str(uuid.uuid4())
 headers = {"Idempotency-Key": key}
 
 
+def postgres(sql):
+    return subprocess.check_output(
+        [
+            "kubectl",
+            "--context",
+            "kind-orch",
+            "-n",
+            "orch",
+            "exec",
+            "deploy/postgres",
+            "--",
+            "psql",
+            "-U",
+            "postgres",
+            "-Atc",
+            sql,
+        ],
+        text=True,
+    ).strip()
+
+
 def submit():
     return (
         api.post(
@@ -46,6 +67,12 @@ if "--local" in sys.argv:
     os.kill(int(first["owner"]), 9)
     worker = subprocess.Popen([sys.executable, "-m", "app.worker.main"])
 else:
+    checked = str(uuid.UUID(key))
+    started = postgres(
+        f"SELECT count(*) FROM execution_logs WHERE job_id='{checked}' AND event_type='JOB_START'"
+    )
+    assert started == "1", "Expected a live orchestrator execution"
+    print("Confirmed JOB_START in PostgreSQL before killing worker", flush=True)
     subprocess.run(
         [
             "kubectl",
@@ -72,24 +99,7 @@ try:
             AND status='COMPLETED' AND final_answer IS NOT NULL
             AND json_array_length(routing_plan)>0
             AND EXISTS (SELECT 1 FROM execution_logs WHERE job_id='{checked}' AND event_type='JOB_END')"""
-        count = subprocess.check_output(
-            [
-                "kubectl",
-                "--context",
-                "kind-orch",
-                "-n",
-                "orch",
-                "exec",
-                "deploy/postgres",
-                "--",
-                "psql",
-                "-U",
-                "postgres",
-                "-Atc",
-                sql,
-            ],
-            text=True,
-        )
+        count = postgres(sql)
         assert count.strip() == "1", count
         print("Verified one PostgreSQL answer, routing plan and JOB_END event")
 

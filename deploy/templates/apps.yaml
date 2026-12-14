@@ -66,9 +66,21 @@ spec:
   triggers:
     - type: postgresql
       metadata:
-        connectionFromEnv: DATABASE_URL
+        host: postgres.orch.svc.cluster.local
+        port: "5432"
+        userName: postgres
+        dbName: postgres
+        sslmode: disable
         targetQueryValue: "4"
         query: >-
           SELECT count(*) FROM jobs WHERE idempotency_key IS NOT NULL AND
           ((status='PENDING' AND (available_at IS NULL OR available_at<=now()))
           OR (status='RUNNING' AND lease_until<=now()))
+      authenticationRef: {name: queue-database}
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata: {name: queue-database}
+spec:
+  secretTargetRef:
+    - {parameter: password, name: database, key: password}

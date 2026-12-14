@@ -5,7 +5,7 @@ metadata:
   labels: {release: monitor}
 spec:
   selector:
-    matchLabels: {metrics: orchestrator}
+    matchLabels: {metrics: orchestrator, role: worker}
   endpoints: [{port: http, interval: 5s}]
 ---
 apiVersion: monitoring.coreos.com/v1
