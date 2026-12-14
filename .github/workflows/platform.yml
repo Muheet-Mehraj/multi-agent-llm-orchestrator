@@ -49,9 +49,6 @@ jobs:
   images:
     needs: verify
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v6
       - run: |
@@ -73,17 +70,42 @@ jobs:
           severity: CRITICAL
           exit-code: '1'
           scanners: vuln
+      - name: Export scanned images
+        run: docker save "$BASE-api:$GITHUB_SHA" "$BASE-worker:$GITHUB_SHA" | gzip -1 > images.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scanned-images
+          path: images.tar.gz
+          compression-level: 0
+          retention-days: 1
+  publish:
+    needs: images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: scanned-images
+      - run: |
+          docker load -i images.tar.gz
+          if ! command -v skopeo; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
       - uses: docker/login-action@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Publish and verify both manifests
         run: |
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
           for target in api worker; do
-            image="$BASE-$target:$GITHUB_SHA"
-            docker push "$image"
+            image="$base-$target:$GITHUB_SHA"
+            skopeo copy --format oci --dest-authfile "$HOME/.docker/config.json" "docker-daemon:$image" "docker://$image"
             docker buildx imagetools inspect "$image"
           done
   cluster:
@@ -105,12 +127,15 @@ jobs:
         run: |
           helm install keda keda --repo https://kedacore.github.io/charts --version 2.17.0 -n keda --create-namespace --wait
           helm show crds kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts --version 70.4.2 | kubectl apply --server-side -f -
+      - uses: actions/download-artifact@v6
+        with:
+          name: scanned-images
       - name: Deploy disposable test stack
         run: |
+          docker load -i images.tar.gz
           base="ghcr.io/${GITHUB_REPOSITORY,,}"
           for target in api worker; do
             image="$base-$target:$GITHUB_SHA"
-            docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -f Dockerfile.platform --target "$target" -t "$image" .
             kind load docker-image --name orch "$image"
           done
           kubectl create ns orch
