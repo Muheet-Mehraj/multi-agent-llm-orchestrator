@@ -16,3 +16,9 @@ htmlcov/
 .DS_Store
 postgres_data/
 *.db
+
+.terraform/
+*.tfstate*
+*.tfplan
+*.pem
+*.key

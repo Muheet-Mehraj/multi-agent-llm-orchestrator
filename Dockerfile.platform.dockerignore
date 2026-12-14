@@ -1,0 +1,6 @@
+**
+!app/
+app/*
+!app/__init__.py
+!app/demo.py
+!requirements.txt
