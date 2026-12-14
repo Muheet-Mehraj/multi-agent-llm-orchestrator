@@ -81,3 +81,54 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           for target in api worker; do docker push "$BASE/$target:$GITHUB_SHA"; done
+  cluster:
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - uses: grafana/setup-k6-action@v1
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: orch
+          version: v0.27.0
+          node_image: kindest/node:v1.32.2
+      - name: Install KEDA and monitoring CRDs
+        run: |
+          helm install keda keda --repo https://kedacore.github.io/charts --version 2.17.0 -n keda --create-namespace --wait
+          helm show crds kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts --version 70.4.2 | kubectl apply --server-side -f -
+      - name: Deploy disposable test stack
+        run: |
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for target in api worker; do
+            image="$base/$target:$GITHUB_SHA"
+            docker build -f Dockerfile.platform --target "$target" -t "$image" .
+            kind load docker-image --name orch "$image"
+          done
+          kubectl create ns orch
+          kubectl -n orch create secret generic database --from-literal=password=local --from-literal=url=postgres://postgres:local@postgres/postgres
+          helm install orch deploy -n orch --set-string registry="$base",tag="$GITHUB_SHA" --wait --timeout 5m
+      - name: Verify recovery and scaling
+        run: |
+          pip install httpx
+          kubectl -n orch port-forward svc/api 8000:8000 &
+          forward=$!
+          trap 'kill "$forward"' EXIT
+          curl --retry 10 --retry-connrefused -fsS localhost:8000/health
+          python ops/chaos.py
+          set -o pipefail
+          bash ops/scale.sh | tee scale.log
+      - if: always()
+        run: |
+          kubectl -n orch get pods,hpa,scaledobject
+          kubectl -n orch get events --sort-by=.lastTimestamp | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scale-evidence
+          path: |
+            scale.log
+            load.log

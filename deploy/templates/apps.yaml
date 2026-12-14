@@ -1,0 +1,68 @@
+{{- if not (regexMatch "^[a-f0-9]{40}$" .Values.tag) }}{{ fail "tag must be a commit SHA" }}{{ end }}
+{{- range $role, $port := dict "api" 8000 "worker" 18081 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ $role }}}
+spec:
+  selector:
+    matchLabels: {app: {{ $role }}}
+  template:
+    metadata:
+      labels: {app: {{ $role }}, revision: {{ $.Values.revision | quote }}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: {{ $role }}
+          image: "{{ $.Values.registry }}/{{ $role }}:{{ $.Values.tag }}"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: database, key: url}
+            - {name: REDIS_URL, value: "redis://redis:6379"}
+          ports: [{name: http, containerPort: {{ $port }}}]
+          readinessProbe: &probe
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 3
+            periodSeconds: 5
+          livenessProbe: *probe
+          resources:
+            requests: {cpu: 30m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $role }}
+  labels: {metrics: demo, role: {{ $role }}}
+spec:
+  selector: {app: {{ $role }}}
+  ports: [{name: http, port: {{ $port }}}]
+{{ end }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: worker}
+spec:
+  scaleTargetRef: {name: worker}
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  pollingInterval: 5
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown: {stabilizationWindowSeconds: 45}
+  triggers:
+    - type: redis
+      metadata:
+        address: redis.orch.svc.cluster.local:6379
+        listName: demo:ready
+        listLength: "4"
