@@ -50,7 +50,9 @@ kubectl --context kind-orch -n orch port-forward svc/api 8000:8000
 
 The first seal creates one random password and matching database URL, encrypts them with the cluster public key and applies the SealedSecret. Keep the controller key with the volumes if you need to restore data. Do not rotate the password by replacing the Secret alone. The database initializes credentials only on first boot.
 
-The initial tag identifies the Git commit containing the Docker build inputs. The loader builds from that archive, scans both targets and loads them into kind. A main push publishes both full SHA tags to GHCR after verification and both scans. To promote, check package pull permissions, update the tag in deploy/values.yaml to the published SHA, then push the change to the tracked branch. For a private package use local loading or configure pull credentials. After merging, change targetRevision in ops/app.yaml to main and reapply it. Keep the referenced source commit reachable if squashing.
+The initial tag identifies the Git commit containing the Docker build inputs. The loader builds from that archive, scans both targets and loads them into kind. On a main push, CI exports both scanned images into a one-day workflow artifact. The kind and publish jobs consume that same archive independently. Publication uses Skopeo to write OCI manifests and verifies both digests against GHCR. The packages are `ghcr.io/muheet-mehraj/multi-agent-llm-orchestrator-api` and `ghcr.io/muheet-mehraj/multi-agent-llm-orchestrator-worker`, each tagged with the full commit SHA.
+
+To promote, check package pull permissions, update the tag in deploy/values.yaml to the published SHA, then push the change to the tracked branch. For a private package use local loading or configure pull credentials. After merging, change targetRevision in ops/app.yaml to main and reapply it. Keep the referenced source commit reachable if squashing.
 
 ## Recovery and scale tests
 
