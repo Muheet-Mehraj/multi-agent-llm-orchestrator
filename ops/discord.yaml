@@ -1,0 +1,17 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  namespace: orch
+  name: discord
+  labels: {notify: discord}
+spec:
+  route:
+    receiver: discord
+    groupWait: 10s
+    matchers:
+      - {name: alertname, value: OrchestratorJobFailed}
+  receivers:
+    - name: discord
+      discordConfigs:
+        - apiURL: {name: discord, key: url}
+          sendResolved: true

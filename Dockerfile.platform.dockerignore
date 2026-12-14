@@ -1,0 +1,8 @@
+**
+!app/
+!app/**
+!prompts/
+!prompts/active/**
+!requirements.txt
+**/__pycache__/
+**/*.pyc

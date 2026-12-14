@@ -1,0 +1,15 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: orch, namespace: argocd}
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: orch
+  source:
+    repoURL: https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator.git
+    targetRevision: codex/local-kubernetes
+    path: deploy
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    retry: {limit: 5}

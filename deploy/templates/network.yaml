@@ -1,0 +1,48 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: clients}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: app, operator: In, values: [api, worker]}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: monitoring}
+      ports: [{port: 8000}, {port: 18081}]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [redis, postgres]}
+      ports: [{port: 5432}, {port: 6379}]
+{{ range $name, $port := dict "redis" 6379 "postgres" 5432 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: {{ $name }}}
+spec:
+  podSelector:
+    matchLabels: {app: {{ $name }}}
+  ingress:
+    - ports: [{port: {{ $port }}}]
+      from:
+        - podSelector:
+            matchExpressions:
+              - {key: app, operator: In, values: [api, worker]}
+        {{- if eq $name "postgres" }}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: keda}
+        {{- end }}
+{{ end }}

@@ -1,0 +1,33 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: orchestrator
+  labels: {release: monitor}
+spec:
+  selector:
+    matchLabels: {metrics: orchestrator, role: worker}
+  endpoints: [{port: http, interval: 5s}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: orchestrator
+  labels: {release: monitor}
+spec:
+  groups:
+    - name: jobs
+      rules:
+        - alert: OrchestratorJobFailed
+          expr: sum by (namespace)(increase(orchestrator_failures_total{namespace="orch"}[5m])) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: A queued job failed. Check the worker logs in Loki.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orch-dashboard
+  labels: {grafana_dashboard: "1"}
+data:
+  jobs.json: |
+{{ .Files.Get "jobs.json" | indent 4 }}

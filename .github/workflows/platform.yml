@@ -1,0 +1,135 @@
+name: Local platform
+on:
+  pull_request:
+  push:
+    branches: [main, codex/local-kubernetes]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: local
+        ports: ['5432:5432']
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+      - run: pip install -r requirements.txt pytest pytest-asyncio pyyaml ruff
+      - run: |
+          ruff check --select E9,F63,F7,F82 app tests
+          ruff check app/worker app/api/jobs.py tests/test_queue_recovery.py ops
+          python -m pytest -q
+        env:
+          ANTHROPIC_API_KEY: dummy-key
+          TEST_DATABASE_URL: postgresql+asyncpg://postgres:local@localhost/postgres
+      - run: bash ops/local.sh
+        env:
+          DATABASE_URL: postgres://postgres:local@localhost/postgres
+          REDIS_URL: redis://localhost
+      - run: |
+          helm lint deploy
+          python ops/check.py
+          terraform -chdir=infra fmt -check
+          terraform -chdir=infra init -backend=false
+          terraform -chdir=infra validate
+  images:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo "BASE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - run: |
+          for target in api worker; do
+            docker build -f Dockerfile.platform --target "$target" -t "$BASE/$target:$GITHUB_SHA" .
+          done
+      - uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: ${{ env.BASE }}/api:${{ github.sha }}
+          severity: CRITICAL
+          exit-code: '1'
+          scanners: vuln
+      - uses: aquasecurity/trivy-action@0.35.0
+        if: success() || failure()
+        with:
+          image-ref: ${{ env.BASE }}/worker:${{ github.sha }}
+          severity: CRITICAL
+          exit-code: '1'
+          scanners: vuln
+      - uses: docker/login-action@v3
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          for target in api worker; do docker push "$BASE/$target:$GITHUB_SHA"; done
+  cluster:
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - uses: grafana/setup-k6-action@v1
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: orch
+          version: v0.27.0
+          node_image: kindest/node:v1.32.2
+      - name: Install KEDA and monitoring CRDs
+        run: |
+          helm install keda keda --repo https://kedacore.github.io/charts --version 2.17.0 -n keda --create-namespace --wait
+          helm show crds kube-prometheus-stack --repo https://prometheus-community.github.io/helm-charts --version 70.4.2 | kubectl apply --server-side -f -
+      - name: Deploy disposable test stack
+        run: |
+          base="ghcr.io/${GITHUB_REPOSITORY,,}"
+          for target in api worker; do
+            image="$base/$target:$GITHUB_SHA"
+            docker build -f Dockerfile.platform --target "$target" -t "$image" .
+            kind load docker-image --name orch "$image"
+          done
+          kubectl create ns orch
+          kubectl -n orch create secret generic database --from-literal=password=local --from-literal=url=postgres://postgres:local@postgres/postgres
+          helm install orch deploy -n orch --set-string registry="$base",tag="$GITHUB_SHA" --wait --timeout 5m
+      - name: Verify recovery and scaling
+        run: |
+          pip install httpx
+          kubectl -n orch port-forward svc/api 8000:8000 &
+          forward=$!
+          trap 'kill "$forward"' EXIT
+          curl --retry 10 --retry-connrefused -fsS localhost:8000/health
+          python ops/chaos.py
+          set -o pipefail
+          bash ops/scale.sh | tee scale.log
+      - if: always()
+        run: |
+          kubectl -n orch get pods,hpa,scaledobject
+          kubectl -n orch get events --sort-by=.lastTimestamp | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scale-evidence
+          path: |
+            scale.log
+            load.log

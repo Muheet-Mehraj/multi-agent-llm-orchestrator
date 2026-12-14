@@ -1,0 +1,93 @@
+{
+  "uid": "orch-demo",
+  "title": "Orchestrator jobs",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Claimable PostgreSQL jobs",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "max(orchestrator_queue{namespace=\"orch\"})",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 2,
+      "title": "Job latency p95 (seconds)",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95,sum by(le)(rate(orchestrator_seconds_bucket{namespace=\"orch\"}[2m])))",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 3,
+      "title": "Retries over 5 minutes",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum(increase(orchestrator_retries_total{namespace=\"orch\"}[5m]))",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 4,
+      "title": "Failures over 5 minutes",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "sum(increase(orchestrator_failures_total{namespace=\"orch\"}[5m]))",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 5,
+      "title": "Ready workers",
+      "type": "timeseries",
+      "targets": [
+        {
+          "expr": "kube_deployment_status_replicas_available{namespace=\"orch\",deployment=\"worker\"}",
+          "refId": "A"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import DeclarativeBase, mapped_column, Mapped, relationship
 from sqlalchemy import (
     String, Text, Float, Integer, Boolean, DateTime, JSON, ForeignKey,
-    Enum as SAEnum
+    Index, text, Enum as SAEnum
 )
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime
@@ -50,6 +50,11 @@ class PromptRewriteStatus(str, enum.Enum):
 
 
 class Job(Base):
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(200))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    owner: Mapped[Optional[str]] = mapped_column(String(255))
+    lease_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    available_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     __tablename__ = "jobs"
 
     id: Mapped[str] = mapped_column(UUID(as_uuid=False), primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -176,6 +181,24 @@ async def get_db():
         yield session
 
 
+
+Index("uq_jobs_idempotency", Job.idempotency_key, unique=True)
+
+
 async def init_db():
+    # Serialize cold starts across API and worker replicas. create_all alone
+    # cannot upgrade an existing jobs table.
     async with engine.begin() as conn:
+        await conn.execute(text("SELECT pg_advisory_xact_lock(8021)"))
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text("""
+            ALTER TABLE jobs
+              ADD COLUMN IF NOT EXISTS idempotency_key varchar(200),
+              ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS owner varchar(255),
+              ADD COLUMN IF NOT EXISTS lease_until timestamptz,
+              ADD COLUMN IF NOT EXISTS available_at timestamptz
+        """))
+        await conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_jobs_idempotency ON jobs(idempotency_key)"))
+        await conn.execute(text("""CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(created_at)
+            WHERE idempotency_key IS NOT NULL AND status IN ('PENDING','RUNNING')"""))
