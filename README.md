@@ -1,4 +1,6 @@
 # Multi-Agent LLM Orchestration System
+> [Local Kubernetes platform and demo runbook](docs/kubernetes.md) • [24-second results video](docs/local-demo.mp4)
+
 
 A production-grade multi-agent system featuring a self-improving evaluation loop, dynamic tool orchestration, adversarial robustness testing, and full streaming observability.
 
