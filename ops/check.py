@@ -24,7 +24,9 @@ for name in ["worker", "api"]:
     assert len(c["image"].split(":")[-1]) == 40
 assert "replicas" not in get("Deployment", "worker")
 scale = get("ScaledObject", "worker")
-assert scale["triggers"][0]["metadata"]["listName"] == "demo:ready"
+trigger = scale["triggers"][0]
+assert trigger["type"] == "postgresql"
+assert "lease_until" in trigger["metadata"]["query"]
 for name in ["redis", "postgres"]:
     assert get("PersistentVolumeClaim", name)
 assert get("NetworkPolicy", "default-deny")["podSelector"] == {}

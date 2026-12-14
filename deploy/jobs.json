@@ -6,11 +6,11 @@
   "panels": [
     {
       "id": 1,
-      "title": "Redis queue depth",
+      "title": "Claimable PostgreSQL jobs",
       "type": "timeseries",
       "targets": [
         {
-          "expr": "max(demo_queue{namespace=\"orch\"})",
+          "expr": "max(orchestrator_queue{namespace=\"orch\"})",
           "refId": "A"
         }
       ],
@@ -27,7 +27,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95,sum by(le)(rate(demo_seconds_bucket{namespace=\"orch\"}[2m])))",
+          "expr": "histogram_quantile(0.95,sum by(le)(rate(orchestrator_seconds_bucket{namespace=\"orch\"}[2m])))",
           "refId": "A"
         }
       ],
@@ -44,7 +44,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum(increase(demo_retries_total{namespace=\"orch\"}[5m]))",
+          "expr": "sum(increase(orchestrator_retries_total{namespace=\"orch\"}[5m]))",
           "refId": "A"
         }
       ],
@@ -61,7 +61,7 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "sum(increase(demo_failures_total{namespace=\"orch\"}[5m]))",
+          "expr": "sum(increase(orchestrator_failures_total{namespace=\"orch\"}[5m]))",
           "refId": "A"
         }
       ],

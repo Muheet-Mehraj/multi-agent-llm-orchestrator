@@ -24,6 +24,9 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
           env:
+            - {name: ANTHROPIC_API_KEY, value: "dummy-key"}
+            - {name: WORKER_LEASE_SECONDS, value: "10"}
+            - {name: MOCK_LATENCY_SECONDS, value: "0.65"}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef: {name: database, key: url}
@@ -42,7 +45,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ $role }}
-  labels: {metrics: demo, role: {{ $role }}}
+  labels: {metrics: orchestrator, role: {{ $role }}}
 spec:
   selector: {app: {{ $role }}}
   ports: [{name: http, port: {{ $port }}}]
@@ -61,8 +64,11 @@ spec:
       behavior:
         scaleDown: {stabilizationWindowSeconds: 45}
   triggers:
-    - type: redis
+    - type: postgresql
       metadata:
-        address: redis.orch.svc.cluster.local:6379
-        listName: demo:ready
-        listLength: "4"
+        connectionFromEnv: DATABASE_URL
+        targetQueryValue: "4"
+        query: >-
+          SELECT count(*) FROM jobs WHERE idempotency_key IS NOT NULL AND
+          ((status='PENDING' AND (available_at IS NULL OR available_at<=now()))
+          OR (status='RUNNING' AND lease_until<=now()))

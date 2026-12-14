@@ -13,6 +13,6 @@ export default function () {
   const id = 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g,
     () => Math.floor(Math.random()*16).toString(16));
   const res = http.post((__ENV.API || 'http://localhost:8000')+'/jobs',
-    JSON.stringify({id, query:'offline load'}), {headers:{'Content-Type':'application/json'}});
-  check(res, {'accepted': r => r.status === 200 && r.json('id') === id});
+    JSON.stringify({query:'offline load'}), {headers:{'Content-Type':'application/json','Idempotency-Key':id}});
+  check(res, {'accepted': r => r.status === 202 && Boolean(r.json('id'))});
 }

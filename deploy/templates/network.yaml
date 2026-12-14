@@ -41,7 +41,7 @@ spec:
         - podSelector:
             matchExpressions:
               - {key: app, operator: In, values: [api, worker]}
-        {{- if eq $name "redis" }}
+        {{- if eq $name "postgres" }}
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: keda}
         {{- end }}
