@@ -2,7 +2,7 @@
 
 GitOps, autoscaling and observability at zero cloud cost
 
-[24-second local results video](local-demo.mp4) · [Workflow](../.github/workflows/platform.yml) · [Chart](../deploy)
+[24-second results video](local-demo.mp4) · [Workflow](../.github/workflows/platform.yml) · [Chart](../deploy)
 
 The chart runs an isolated offline FastAPI workload in `app/demo.py`. It exercises the delivery path with three seconds of simulated work and a deterministic answer. The original Compose API runs `/query` in process and uses provider credentials. Its SSE pipeline, prompts and existing worker stay unchanged. No paid LLM key is present in either platform image. Use synthetic queries only.
 
@@ -120,6 +120,22 @@ For teardown, run `terraform -chdir=infra destroy` with the cluster reachable, t
 
 ## Evidence and recording
 
-Local verification covered 49 existing tests, two non-root health checks, a six-second k6 run with 13 accepted and 13 completed jobs, and a process kill with two attempts and one saved result. The video summarizes these observations. The CI cluster job uses temporary credentials, kind networking and monitoring CRDs. It checks KEDA and pod recovery separately from the full Terraform setup.
+Local verification covered 49 existing tests, two non-root health checks, a six-second k6 run with 13 accepted and 13 completed jobs, and a process kill with two attempts and one saved result. The video combines Docker results with the kind test below. The CI cluster job uses temporary credentials, kind networking and monitoring CRDs. It checks KEDA and pod recovery separately from the full Terraform setup.
 
 For a Loom walkthrough, show the Git revision, then Grafana and the scale log side by side. Kill one idle-cluster worker mid-job, show both attempts and the stored result, then show green reverting to blue. Record only observed replica counts. Hide secrets and stop before opening any webhook configuration.
+
+### Measured kind run
+
+[GitHub Actions run 49242510415](https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator/actions/runs/49242510415/job/151493140087) · [Sampled data](scale.csv)
+
+After a forced deletion at 08:20:07 UTC, a different worker finished job `f5e3a71a-e278-406f-beee-dc86719fa5db` at 08:20:25 on attempt two with one stored result. The same-key replay and conflict assertions passed.
+
+| UTC | Ready workers | Redis depth |
+| --- | ---: | ---: |
+| 08:20:25 | 1 | 0 |
+| 08:20:36 | 2 | 15 |
+| 08:21:02 | 6 | 30 |
+| 08:21:28 | 6 | 0 |
+| 08:22:04 | 1 | 0 |
+
+The k6 submission checks passed. The job counted Redis entries and ready pods, without auditing every load-test row for completion. The 13-row database check above was a separate Docker run.
