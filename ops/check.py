@@ -22,6 +22,7 @@ for name in ["worker", "api"]:
     c = pod["containers"][0]
     assert c["readinessProbe"] and c["livenessProbe"]
     assert len(c["image"].split(":")[-1]) == 40
+    assert c["image"].split(":")[0].endswith(f"multi-agent-llm-orchestrator-{name}")
 assert "replicas" not in get("Deployment", "worker")
 scale = get("ScaledObject", "worker")
 trigger = scale["triggers"][0]

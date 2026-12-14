@@ -17,7 +17,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: {{ $role }}
-          image: "{{ $.Values.registry }}/{{ $role }}:{{ $.Values.tag }}"
+          image: "{{ $.Values.registry }}-{{ $role }}:{{ $.Values.tag }}"
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
