@@ -6,6 +6,7 @@ import os
 import signal
 import socket
 import time
+from contextlib import nullcontext
 from datetime import UTC
 
 import redis.asyncio as redis
@@ -162,7 +163,8 @@ async def main():
     server = uvicorn.Server(
         uvicorn.Config(app, host="0.0.0.0", port=18081, access_log=False)
     )
-    server.install_signal_handlers = lambda: None
+    # The worker owns SIGTERM so health and lease renewal continue while draining.
+    server.capture_signals = nullcontext
     for sig in (signal.SIGTERM, signal.SIGINT):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     metrics = asyncio.create_task(server.serve())
