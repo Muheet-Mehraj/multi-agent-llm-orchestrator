@@ -1,6 +1,9 @@
 **
 !app/
-app/*
-!app/__init__.py
-!app/demo.py
+!app/**
+!prompts/
+!prompts/active/**
 !requirements.txt
+**/__pycache__/
+**/*.pyc
+app/demo.py

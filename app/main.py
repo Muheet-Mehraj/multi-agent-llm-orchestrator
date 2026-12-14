@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import init_db
 from app.api.routes import router
+from app.api.jobs import router as jobs_router
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level),
@@ -48,6 +49,7 @@ app.add_middleware(
 
 # Register the 5 required endpoints
 app.include_router(router)
+app.include_router(jobs_router)
 
 
 # ── Helper endpoints (not in required 5) ──────────────────────────────────────

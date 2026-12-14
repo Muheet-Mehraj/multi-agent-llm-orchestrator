@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings
+from pydantic import Field, field_validator
 from typing import Optional
 
 
@@ -8,6 +9,16 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379"
     log_level: str = "INFO"
     environment: str = "development"
+
+    worker_concurrency: int = Field(2, ge=1)
+    worker_lease_seconds: float = Field(30, gt=0)
+    worker_max_attempts: int = Field(3, ge=1)
+    mock_latency_seconds: float = 0
+
+    @field_validator("database_url")
+    @classmethod
+    def async_driver(cls, value: str) -> str:
+        return value.replace("postgres://", "postgresql+asyncpg://", 1) if value.startswith("postgres://") else value
 
     # Agent context budgets (in tokens)
     orchestrator_budget: int = 8000

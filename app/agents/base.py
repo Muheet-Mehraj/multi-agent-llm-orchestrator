@@ -90,6 +90,8 @@ class BaseAgent(ABC):
             or settings.anthropic_api_key == "test-key"
         ):
 
+            if settings.mock_latency_seconds:
+                await asyncio.sleep(settings.mock_latency_seconds)
             mock_response = ""
 
             # ORCHESTRATOR
