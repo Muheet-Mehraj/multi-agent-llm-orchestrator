@@ -2,9 +2,9 @@
 
 GitOps, autoscaling and observability at zero cloud cost
 
-[24-second results video](local-demo.mp4) · [Workflow](../.github/workflows/platform.yml) · [Chart](../deploy)
+[Workflow](../.github/workflows/platform.yml) · [Chart](../deploy)
 
-The chart runs an isolated offline FastAPI workload in `app/demo.py`. It exercises the delivery path with three seconds of simulated work and a deterministic answer. The original Compose API runs `/query` in process and uses provider credentials. Its SSE pipeline, prompts and existing worker stay unchanged. No paid LLM key is present in either platform image. Use synthetic queries only.
+The chart runs `app.main:app` and `python -m app.worker.main`. The worker calls OrchestratorAgent.execute with the real routing, agents, tools and execution logger. Only the model is configured for built-in mock responses. The 650 ms delay per mock call makes in-flight work observable. Use synthetic queries.
 
 ```mermaid
 flowchart LR
@@ -15,12 +15,11 @@ flowchart LR
   Argo --> API[FastAPI]
   Argo --> W[Worker deployment]
   k6 -->|port forward| API
-  API -->|insert by UUID| DB[(PostgreSQL)]
-  API -->|publish due IDs| Q[(Redis list)]
-  Q -->|BLPOP| W
+  API -->|commit keyed request| DB[(PostgreSQL)]
+  API -->|optional wake| Q[(Redis pub/sub)]
+  Q -->|notify| W
   W -->|conditional claim and result| DB
-  Q -->|LLEN| KEDA --> HPA --> W
-  API -->|metrics| Prom
+  DB -->|claimable count| KEDA --> HPA --> W
   W -->|metrics| Prom
   Prom --> Grafana
   Prom --> Alertmanager --> Discord
@@ -61,12 +60,12 @@ Start with one idle worker and a running API port forward.
 python ops/chaos.py
 bash ops/scale.sh | tee scale.log
 kubectl -n orch exec deploy/postgres -- psql -U postgres -c \
-  'SELECT status, count(*), count(result), max(attempts) FROM demo_jobs GROUP BY status'
+  'SELECT status, count(*), count(final_answer), max(attempts) FROM jobs WHERE idempotency_key IS NOT NULL GROUP BY status'
 ```
 
-The chaos test force-deletes the pod that owns the first attempt. PostgreSQL retains the request. The API republishes overdue jobs after a 15-second lease, including crashes between BLPOP and claim. Redis LPOS avoids reinserting an ID already waiting. Each worker claims a queued row atomically and can commit only for its current attempt. A duplicate ID with the same input returns the existing row. A different input yields HTTP 409. This gives one stored result with at-least-once execution. External side effects would need their own idempotency keys. The fixed lease assumes short mock jobs. Longer jobs require lease renewal.
+The chaos test checks for a JOB_START log in PostgreSQL before deleting the first owner pod. The chart uses a ten-second renewable lease. A replacement worker can reclaim a job after lease expiry. The test requires a different owner, exactly two attempts, one stored answer, a nonempty routing plan and a JOB_END log. It replays the submission and checks conflict handling. See the [delivery guarantees](../README.md#durable-jobs).
 
-Each worker runs one job at a time. Waiting jobs accumulate even when CPU use stays low. KEDA targets four waiting IDs per worker with a range of 1–6. The chart omits worker replicas so Argo leaves scaling to HPA. The 45-second scale-down window absorbs short dips. The script samples ready workers and queue depth every five seconds and fails unless the observed peak exceeds one and returns to one with an empty queue. Inspect load.log for submission failures and verify terminal row counts separately. A zero queue can still mean in-flight jobs.
+Each pod runs up to two jobs. KEDA queries PostgreSQL for due pending rows and expired running rows, targeting four claimable jobs per worker across 1–6 pods. The chart omits worker replicas so Argo leaves scaling to HPA. The scale-down stabilization window is 45 seconds. The script samples ready pods and outstanding rows, including active work, every five seconds. It requires a peak above one, a return to one and no pending or running rows. Check the SQL status totals separately for failed jobs.
 
 ## Monitoring and alert drill
 
@@ -77,13 +76,9 @@ kubectl -n monitoring port-forward svc/monitor-grafana 3000:80
 
 Open http://localhost:3000 as admin. Select **Orchestrator jobs** for depth, ready replicas, p95 submission-to-completion time and five-minute retry and failure counts. Select Loki in Explore and query `{app="worker"} |= "claimed"`. Histogram estimates need multiple scrapes and completed jobs. Metrics reset with pods, so use PostgreSQL for exact counts.
 
-Optional Discord delivery sends alerts externally. Supply a webhook only for a channel you manage. Wait for Prometheus to scrape the worker before submitting the failure.
+Workers expose `orchestrator_queue`, `orchestrator_attempts_total`, `orchestrator_retries_total`, `orchestrator_failures_total` and the `orchestrator_seconds` histogram at /metrics on port 18081. Use max across replicas for the shared depth and sum for per-process attempts. The failure counter tracks terminal execution errors. A crashed process cannot report its last attempt, so audit final lease expirations in PostgreSQL.
 
-```bash
-bash ops/seal.sh discord
-curl -fsS localhost:8000/jobs -H 'Content-Type: application/json' \
-  -d "{\"id\":\"$(python -c 'import uuid; print(uuid.uuid4())')\",\"query\":\"!fail\"}"
-```
+Optional Discord delivery sends alerts externally. Run `bash ops/seal.sh discord` only for a channel you manage. The failure rule fires when the terminal execution failure counter increases. The former demo failure command is retired.
 
 Check the OrchestratorJobFailed alert and Discord delivery. If missing, check the orch namespace label in the alert, the discord Secret and AlertmanagerConfig, and the monitoring operator logs. Avoid displaying webhook values during recording.
 
@@ -112,30 +107,14 @@ For a release rollback revert the image promotion commit. Keep both images avail
 | kind reports Delegate=yes | Use a Docker host with cgroup delegation. Rootless Docker without cgroups cannot start kind. |
 | Terraform timed out | Check node capacity and pods across namespaces. Retry terraform -chdir=infra apply after resolving image pulls or scheduling. |
 | ImagePullBackOff | Compare deploy/values.yaml with the loaded image tags. Rerun ops/load-images.sh. |
-| No scale-up | Describe the ScaledObject and HPA. Check keda operator logs, Redis DNS and LLEN demo:ready. |
+| No scale-up | Describe the ScaledObject and HPA. Check keda operator logs, the queue-database TriggerAuthentication and PostgreSQL connectivity from the keda namespace. |
 | Empty dashboard | Check ServiceMonitor labels, Prometheus targets and monitoring ingress. Inspect Alloy logs for Loki errors. |
 | Database startup fails | Inspect PVC binding, sealedsecret status and database logs. Preserve the original password. |
 
 For teardown, run `terraform -chdir=infra destroy` with the cluster reachable, then `kind delete cluster --name orch`. This deletes local data and sealing keys. Export anything needed first.
 
-## Evidence and recording
+## Evidence
 
-Local verification covered 49 existing tests, two non-root health checks, a six-second k6 run with 13 accepted and 13 completed jobs, and a process kill with two attempts and one saved result. The video combines Docker results with the kind test below. The CI cluster job uses temporary credentials, kind networking and monitoring CRDs. It checks KEDA and pod recovery separately from the full Terraform setup.
+The [README](../README.md#verification) records current verification. The CI cluster uses temporary credentials, standard kind networking and monitoring CRDs. It does not provision the full Terraform stack or verify Calico policy enforcement.
 
-For a Loom walkthrough, show the Git revision, then Grafana and the scale log side by side. Kill one idle-cluster worker mid-job, show both attempts and the stored result, then show green reverting to blue. Record only observed replica counts. Hide secrets and stop before opening any webhook configuration.
-
-### Measured kind run
-
-[GitHub Actions run 49242510415](https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator/actions/runs/49242510415/job/151493140087) · [Sampled data](scale.csv)
-
-After a forced deletion at 08:20:07 UTC, a different worker finished job `f5e3a71a-e278-406f-beee-dc86719fa5db` at 08:20:25 on attempt two with one stored result. The same-key replay and conflict assertions passed.
-
-| UTC | Ready workers | Redis depth |
-| --- | ---: | ---: |
-| 08:20:25 | 1 | 0 |
-| 08:20:36 | 2 | 15 |
-| 08:21:02 | 6 | 30 |
-| 08:21:28 | 6 | 0 |
-| 08:22:04 | 1 | 0 |
-
-The k6 submission checks passed. The job counted Redis entries and ready pods, without auditing every load-test row for completion. The 13-row database check above was a separate Docker run.
+The [earlier video](local-demo.mp4) and [original CSV](scale.csv) describe the retired demo workload. Do not use its Redis measurements as evidence for the real worker.

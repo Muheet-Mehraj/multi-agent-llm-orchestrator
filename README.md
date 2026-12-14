@@ -1,16 +1,54 @@
 # Multi-Agent LLM Orchestration System
-> [Local Kubernetes platform and demo runbook](docs/kubernetes.md) • [24-second results video](docs/local-demo.mp4)
 
+A FastAPI multi-agent orchestrator with a durable PostgreSQL queue and an independent streaming endpoint.
 
-A production-grade multi-agent system featuring a self-improving evaluation loop, dynamic tool orchestration, adversarial robustness testing, and full streaming observability.
+## Durable jobs
 
----
+Use `POST /jobs` for work that must survive process and pod loss. Choose a fresh idempotency key for each logical request. Retry the same key and body after an ambiguous HTTP timeout.
+
+```bash
+curl -i localhost:8000/jobs -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: example-001' -d '{"query":"Explain large language models"}'
+# Substitute the UUID returned in the response.
+curl localhost:8000/jobs/REPLACE_WITH_UUID
+```
+
+Submission commits a pending row before returning HTTP 202 and `{"id":"…"}`. The same key and query return that ID again. Reusing the key with different query text returns 409. Only the query field is accepted. Keys are global for the lifetime of their rows. Poll for `pending`, `running`, `completed` or `failed`. The response includes attempts, owner, result and error. Use the existing trace endpoint for agent events.
+
+PostgreSQL stores the request and one answer on the same row. Workers lock a due or expired row with `FOR UPDATE SKIP LOCKED`, increment its attempt number and renew its lease every third of the lease period. Completion checks the owner, attempt, running status and unexpired lease in one update. Redis pub/sub only wakes idle workers. They also poll PostgreSQL every second. A semaphore limits active claims before work starts. SIGTERM stops new claims and drains active work. A hard kill leaves the lease to expire.
+
+The defaults are `WORKER_CONCURRENCY=2`, `WORKER_LEASE_SECONDS=30` and `WORKER_MAX_ATTEMPTS=3` including the initial try. Execution errors back off exponentially from one second to a maximum of 60 seconds. A final crash becomes a terminal failure when a worker next checks expired leases. Startup adds queue columns and indexes under a PostgreSQL advisory lock. Existing rows have no idempotency key and stay outside the queue.
+
+**Guarantee and limits.** Delivery is at least once within the retry budget. Only one attempt can commit a final answer. Model requests, tool effects and trace entries can repeat. Give external writes their own idempotency controls. The separate `/query` path remains in-process and has no recovery guarantee.
+
+### Verification
+
+[GitHub Actions run 49251265883](https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator/actions/runs/49251265883) passed all three jobs, including both image scans and the [kind pod-kill test](https://github.com/Muheet-Mehraj/multi-agent-llm-orchestrator/actions/runs/49251265883/job/151522608333). The test used the real orchestrator with mock model responses.
+
+| Measured event | Result |
+| --- | --- |
+| First attempt | PostgreSQL recorded JOB_START before CI force-deleted worker-869556f8f-g85ts |
+| Recovery | worker-869556f8f-zv2g9 completed attempt 2 about 14 seconds later |
+| Database check | One completed row with a final answer, nonempty routing plan and JOB_END event |
+| Replay | Same key and body returned the same UUID. A changed query returned 409 |
+| k6 and KEDA | [Ready workers rose from 1 to 5 and returned to 1](docs/worker-scale.csv). Pending and running jobs returned to zero |
+
+The database assertion covers job `46e254a7-a1d5-45a2-9920-edd90baf9343`. The scaling check counts outstanding work. It does not audit every load-test answer.
+
+- A separate local upgrade check preserved an existing unkeyed row through concurrent initialization. Worker metrics recorded queue depth falling from one to zero, one attempt and one duration sample.
+
+- All 49 original tests and nine PostgreSQL queue tests passed locally and in CI. The new tests cover racing claims and submissions, stale completion, retries, heartbeat renewal, final lease expiry, bounded concurrency and exclusion of streaming rows.
+- Local process tests used the real agent pipeline with the built-in mock model. Killing a worker produced one answer on attempt two. SIGTERM during work finished on attempt one and exited cleanly. Redis was unavailable during these local checks.
+- The existing `/query` handler and SSE generator are unchanged. A live request returned HTTP 200, `text/event-stream` and `job_start`. End-to-end token delivery and the final event remain unverified. The generator waits for work scheduled as a response background task, which can delay execution until the stream closes.
+- No paid model, external tool side effects, full Argo CD rollout, live Prometheus/Grafana scraping or Discord delivery were tested.
+
+See the [Kubernetes runbook](docs/kubernetes.md) for deployment, recovery and scaling commands.
 
 ## Quick Start (5 minutes)
 
 ### Prerequisites
 - Docker & Docker Compose
-- An Anthropic API key
+- Set ANTHROPIC_API_KEY=dummy-key for the offline model or supply an Anthropic API key for paid calls
 
 ### Setup
 
@@ -34,7 +72,7 @@ curl http://localhost:8000/health
 ```
 
 
-All 5 endpoints are now live. No manual DB migrations, no extra steps.
+Check the API and worker logs for successful database initialization.
 
 ---
 
@@ -237,7 +275,7 @@ Each agent declares its maximum token budget before execution. The `ContextBudge
 
 3. **Meta-agent prompt rewrites are LLM-generated.** The quality of proposed rewrites depends on Claude's ability to reason about prompt failures — it will sometimes propose superficial changes.
 
-4. **No distributed locking.** The worker and API server can process the same job concurrently in edge cases. Add a Redis-based distributed lock for production.
+4. **Repeated execution.** A partitioned worker can continue processing after a lease expires. Its writes to the final answer are fenced, but earlier tool calls may repeat.
 
 5. **Token counting uses char-based fallback.** When `tiktoken` can't download its vocabulary file (network restrictions), it falls back to `len(text) // 4`. This is an approximation, not exact.
 
@@ -277,30 +315,19 @@ This project was developed with AI-assisted tooling support.
 - Budget enforcement policy (violations logged, not silent truncation)
 - Self-improving loop approval flow design
 
-All AI-generated code was reviewed, debugged, and validated with the 49-test suite before commit.
+The original 49 tests are retained. The worker recovery suite and Kubernetes checks are described above.
 
 ---
 
 ## Running Tests
 
-### Inside Docker
+Use a disposable PostgreSQL database with permission to create schemas. Each recovery test creates and drops its own schema. The nine integration tests skip without TEST_DATABASE_URL.
 
 ```bash
-docker compose exec api pytest tests/ -v
-```
-
-### Locally
-
-```bash
-ANTHROPIC_API_KEY=test \
-DATABASE_URL=postgresql+asyncpg://test:test@localhost:5432/test \
-pytest tests/ -v
-```
-
-Current test suite status:
-
-```text
-49 passed
+python -m pip install -r requirements.txt pytest pytest-asyncio
+export ANTHROPIC_API_KEY=dummy-key
+export TEST_DATABASE_URL=postgresql+asyncpg://test:test@localhost:5432/test
+python -m pytest tests/ -q
 ```
 
 Coverage includes:
@@ -339,13 +366,14 @@ multi-agent-llm-orchestrator/
 │   │   ├── harness.py           # 15 test cases + 6 scoring dimensions
 │   │   └── meta_agent.py        # Self-improving prompt loop
 │   ├── worker/
-│   │   └── main.py              # Redis-queue background worker
+│   │   └── main.py              # PostgreSQL lease worker
 │   ├── database.py              # SQLAlchemy models
 │   ├── config.py                # Pydantic settings
-│   └── main.py                  # FastAPI app (5 endpoints)
+│   └── main.py                  # FastAPI app
 ├── tests/
 │   ├── test_suite.py            # Core unit + integration tests
-│   └── test_extended.py         # Extended architecture + eval tests
+│   ├── test_extended.py         # Extended architecture + eval tests
+│   └── test_queue_recovery.py   # PostgreSQL recovery and concurrency tests
 ├── docs/
 │   └── architecture.png         #  Architecture diagram
 ├── docker-compose.yml
